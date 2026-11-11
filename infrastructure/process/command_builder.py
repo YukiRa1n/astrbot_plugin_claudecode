@@ -8,29 +8,55 @@ from ...models import DEFAULT_ALLOWED_TOOLS
 if TYPE_CHECKING:
     from ...models import ClaudeConfig
 
-_FILE_SCOPED_TOOLS = frozenset({"Read", "Write", "Edit", "Glob", "Grep"})
+_FILE_PERMISSION_TOOLS = {
+    "Read": "Read",
+    "Write": "Edit",
+    "Edit": "Edit",
+    "Glob": "Read",
+    "Grep": "Read",
+    "NotebookEdit": "Edit",
+    "MultiEdit": "Edit",
+}
 
 # Control files inside a working directory that could trigger code execution
 # (hooks, apiKeyHelper, MCP servers, git hooks) or leak local config if read/written.
 _PROTECTED_REL_RULES: tuple[tuple[str, str], ...] = (
     ("Read", ".claude/**"),
-    ("Write", ".claude/**"),
     ("Edit", ".claude/**"),
-    ("Glob", ".claude/**"),
-    ("Grep", ".claude/**"),
-    ("Write", ".git/hooks/**"),
     ("Edit", ".git/hooks/**"),
-    ("Write", ".git/config"),
     ("Edit", ".git/config"),
-    ("Write", ".mcp.json"),
     ("Edit", ".mcp.json"),
 )
 
 
 def _to_claude_abs_prefix(path_str: str) -> str:
-    """Convert an absolute host path into Claude Code's ``//abs/path`` rule prefix."""
+    """Convert a host path to Claude's absolute permission-rule syntax.
+
+    Args:
+        path_str: An absolute Windows or POSIX path.
+
+    Returns:
+        A //path prefix, with Windows drive paths normalized to //c/path.
+    """
     normalized = str(path_str).strip().replace("\\", "/").rstrip("/")
+    if len(normalized) >= 2 and normalized[1] == ":":
+        normalized = normalized[0].lower() + "/" + normalized[2:].lstrip("/")
     return f"//{normalized.lstrip('/')}"
+
+
+def _normalize_permission_rule(rule: str) -> str:
+    """Map scoped file-tool rules to the names checked by Claude Code.
+
+    Args:
+        rule: A bare tool name or a tool name with a path specifier.
+
+    Returns:
+        The rule with a canonical Read/Edit prefix, or the original bare name.
+    """
+    tool, separator, specifier = rule.strip().partition("(")
+    if separator:
+        return f"{_FILE_PERMISSION_TOOLS.get(tool.strip(), tool.strip())}({specifier}"
+    return tool
 
 
 class CommandBuilder:
@@ -88,12 +114,14 @@ class CommandBuilder:
 
         # Explicit empty list -> fail-closed: disable all built-in tools
         if len(raw_tools) == 0:
-            disallowed = list(config.disallowed_tools or [])
+            disallowed = [
+                _normalize_permission_rule(rule)
+                for rule in config.disallowed_tools or []
+                if rule and rule.strip()
+            ]
             args = ["--tools", ""]
             if disallowed:
-                args.extend(
-                    ["--disallowedTools", ",".join(dict.fromkeys(disallowed))]
-                )
+                args.extend(["--disallowedTools", ",".join(dict.fromkeys(disallowed))])
             return args
 
         base_tools: list[str] = []
@@ -114,7 +142,9 @@ class CommandBuilder:
 
         if config.disallowed_tools:
             mandatory_disallowed.extend(
-                t.strip() for t in config.disallowed_tools if t and str(t).strip()
+                _normalize_permission_rule(t)
+                for t in config.disallowed_tools
+                if t and str(t).strip()
             )
 
         args = [
@@ -155,21 +185,30 @@ class CommandBuilder:
     def _expand_tool_rules(
         tools: list[str], add_dirs: list[str]
     ) -> tuple[list[str], list[str]]:
-        """Expand bare file tools to ``./**`` + ``add_dirs`` globs and build deny rules."""
+        """Expand file permissions using Claude's canonical Read/Edit rule names.
+
+        Args:
+            tools: Bare tool names or scoped permission rules.
+            add_dirs: Additional directories with the same file permissions.
+
+        Returns:
+            Allowed rules and mandatory rules protecting workspace control files.
+        """
         extra_prefixes = [
             _to_claude_abs_prefix(d) for d in add_dirs if d and str(d).strip()
         ]
 
         allowed_rules: list[str] = []
         for item in tools:
-            # Keep pre-scoped rules like "Bash(git *)" verbatim
+            # File permissions use Read/Edit even when the exposed tool is Write/Glob/Grep.
             if "(" in item:
-                allowed_rules.append(item)
+                allowed_rules.append(_normalize_permission_rule(item))
                 continue
-            if item in _FILE_SCOPED_TOOLS:
-                allowed_rules.append(f"{item}(./**)")
+            if item in _FILE_PERMISSION_TOOLS:
+                permission_tool = _FILE_PERMISSION_TOOLS[item]
+                allowed_rules.append(f"{permission_tool}(./**)")
                 for prefix in extra_prefixes:
-                    allowed_rules.append(f"{item}({prefix}/**)")
+                    allowed_rules.append(f"{permission_tool}({prefix}/**)")
             else:
                 allowed_rules.append(item)
 

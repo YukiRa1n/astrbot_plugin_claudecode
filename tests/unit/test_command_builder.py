@@ -72,21 +72,20 @@ class TestCommandBuilder:
         allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
         assert "Bash" in allowed
         assert "Read(./**)" in allowed
-        assert "Write(./**)" in allowed
+        assert "Write(./**)" not in allowed
         assert "Edit(./**)" in allowed
-        assert "Glob(./**)" in allowed
-        assert "Grep(./**)" in allowed
+        assert "Glob(./**)" not in allowed
+        assert "Grep(./**)" not in allowed
         assert "Read" not in allowed
         assert "Write" not in allowed
 
         # Single merged --disallowedTools flag
         assert cmd.count("--disallowedTools") == 1
         disallowed = cmd[cmd.index("--disallowedTools") + 1].split(",")
-        assert "Write(./.claude/**)" in disallowed
         assert "Edit(./.claude/**)" in disallowed
         assert "Read(./.claude/**)" in disallowed
-        assert "Write(./.git/hooks/**)" in disallowed
-        assert "Write(./.mcp.json)" in disallowed
+        assert "Edit(./.git/hooks/**)" in disallowed
+        assert "Edit(./.mcp.json)" in disallowed
         # PowerShell was not in allowed_tools, so it must be disallowed
         assert "PowerShell" in disallowed
         assert "Bash" not in disallowed
@@ -120,13 +119,13 @@ class TestCommandBuilder:
 
         assert cmd.count("--add-dir") == 2
         allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
-        assert "Read(//C:/Users/me/extra/**)" in allowed
-        assert "Write(//C:/Users/me/extra/**)" in allowed
+        assert "Read(//c/Users/me/extra/**)" in allowed
+        assert "Edit(//c/Users/me/extra/**)" in allowed
         assert "Read(//data/shared/**)" in allowed
 
         disallowed = cmd[cmd.index("--disallowedTools") + 1].split(",")
-        assert "Write(//C:/Users/me/extra/.claude/**)" in disallowed
-        assert "Write(//data/shared/.git/hooks/**)" in disallowed
+        assert "Edit(//c/Users/me/extra/.claude/**)" in disallowed
+        assert "Edit(//data/shared/.git/hooks/**)" in disallowed
 
     def test_user_disallowed_tools_merged_single_flag(self):
         """用户配置的 disallowed_tools 与内置安全黑名单合并为单个参数，避免互相覆盖。"""
@@ -140,7 +139,7 @@ class TestCommandBuilder:
         assert cmd.count("--disallowedTools") == 1
         disallowed = cmd[cmd.index("--disallowedTools") + 1].split(",")
         assert "WebFetch(domain:evil.example)" in disallowed
-        assert "Write(./.claude/**)" in disallowed
+        assert "Edit(./.claude/**)" in disallowed
 
     def test_default_permission_mode_maps_to_dont_ask(self):
         """无头默认与 'default' 映射为 dontAsk（配合白名单放行工作区操作、拒绝越界）。"""

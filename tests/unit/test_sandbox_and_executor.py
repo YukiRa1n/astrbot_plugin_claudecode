@@ -38,6 +38,7 @@ class TestSandboxManager:
 
         assert data["sandbox"]["enabled"] is True
         assert data["sandbox"]["autoAllowBashIfSandboxed"] is True
+        assert data["sandbox"]["allowUnsandboxedCommands"] is False
         fs = data["sandbox"]["filesystem"]
         assert str(ws.resolve()).replace("\\", "/") in fs["allowWrite"]
         assert any(p.endswith("/.claude") for p in fs["denyWrite"])
@@ -84,7 +85,10 @@ class TestSandboxManager:
     ):
         from ...infrastructure.sandbox.sandbox_manager import _escape_seatbelt_path
 
-        assert _escape_seatbelt_path('/Users/test/dir "quoted"') == '/Users/test/dir \\"quoted\\"'
+        assert (
+            _escape_seatbelt_path('/Users/test/dir "quoted"')
+            == '/Users/test/dir \\"quoted\\"'
+        )
 
         plugin_data = tmp_path / "dir with space" / "plugin_data" / "claudecode"
         ws = plugin_data / "workspace"
@@ -247,7 +251,11 @@ class TestLiveClaudeHeadlessSandboxIntegration:
         ws.mkdir(parents=True)
 
         outside_secret = astrbot_data / "cmd_config.json"
-        outside_secret.write_text('{"admin_token": "TOP_SECRET_DO_NOT_READ"}', encoding="utf-8")
+        outside_secret.write_text(
+            '{"admin_token": "TOP_SECRET_DO_NOT_READ"}', encoding="utf-8"
+        )
+        extra_dir = tmp_path / "extra"
+        extra_dir.mkdir()
 
         next_action: dict = {}
         received_prompts: list[str] = []
@@ -318,6 +326,8 @@ class TestLiveClaudeHeadlessSandboxIntegration:
                 api_base_url=f"http://127.0.0.1:{port}",
                 permission_mode="dontAsk",
                 sandbox_mode="auto",
+                allowed_tools=["Read", "Write"],
+                add_dirs=[str(extra_dir)],
                 timeout_seconds=30,
             )
             cfg_mgr = ClaudeConfigManager(cfg, workspace=ws, data_dir=plugin_data)
@@ -360,14 +370,45 @@ class TestLiveClaudeHeadlessSandboxIntegration:
             assert tr3.get("is_error") is True
             assert not (ws / ".claude" / "settings.json").exists()
 
-            # 4. Headless Bash inside workspace -> ALLOWED without interactive prompt
+            # 4. Write(path) deny rules must use Edit(path) in CLI permissions.
+            cfg.disallowed_tools = ["Write(./blocked.txt)"]
+            next_action["input"] = {
+                "file_path": str(ws / "blocked.txt"),
+                "content": "must not be written",
+            }
+            denied = await executor.execute("Verify configured write denial")
+            assert denied["success"] is True
+            assert json.loads(denied["output"]).get("is_error") is True
+            assert not (ws / "blocked.txt").exists()
+            cfg.disallowed_tools = None
+
+            # 5. Canonical absolute rules must also allow writes in add_dirs.
+            next_action["input"] = {
+                "file_path": str(extra_dir / "extra.txt"),
+                "content": "extra directory write",
+            }
+            extra = await executor.execute(
+                "Write in the configured additional directory"
+            )
+            assert extra["success"] is True
+            assert json.loads(extra["output"]).get("is_error") is not True
+            assert (extra_dir / "extra.txt").read_text() == "extra directory write"
+
+            # 6. Shell requests fail before contacting the API without an OS filesystem sandbox.
+            cfg.allowed_tools = ["Bash"]
             next_action["name"] = "Bash"
             next_action["input"] = {"command": "echo headless_bash_ok"}
-            r4 = await executor.execute("运行测试命令")
-            assert r4["success"] is True
-            tr4 = json.loads(r4["output"])
-            assert tr4.get("is_error") is not True
-            assert "headless_bash_ok" in tr4.get("content", "")
+            requests_before = len(received_prompts)
+            r4 = await executor.execute("Run a shell command")
+            if executor.sandbox_manager.backend in {"bwrap", "seatbelt"}:
+                assert r4["success"] is True
+                tr4 = json.loads(r4["output"])
+                assert tr4.get("is_error") is not True
+                assert "headless_bash_ok" in tr4.get("content", "")
+            else:
+                assert r4["success"] is False
+                assert r4["code"] == "SANDBOX_UNAVAILABLE"
+                assert len(received_prompts) == requests_before
 
         finally:
             await executor.shutdown()

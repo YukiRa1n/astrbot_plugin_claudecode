@@ -1,7 +1,7 @@
 {
   "workspace_name": {
     "type": "string",
-    "description": "工作目录名称（位于插件数据目录内，自动拦截越界路径与软链）",
+    "description": "工作目录名称（必须为插件数据目录的严格子目录，禁止 .、.claude_isolated、.sandbox 及指向这些目录的链接）",
     "default": "workspace"
   },
   "claude_md": {
@@ -32,7 +32,7 @@
   "sandbox_mode": {
     "type": "string",
     "options": ["auto", "strict", "off"],
-    "description": "无头沙箱级别：auto 自动启用 Linux bwrap / macOS Seatbelt / Windows Job Object 与路径白名单；strict 强制要求内核级文件系统沙箱否则拒绝壳命令；off 仅保留权限白名单与进程树管控（适合受限无特权容器）",
+    "description": "auto/strict：启用壳工具的任务必须有 Linux bwrap 或 macOS Seatbelt 文件系统沙箱，否则拒绝执行（Windows Job Object 仅管理进程）；off：显式允许无沙箱执行，仅适用于已由外部隔离的可信环境",
     "default": "auto"
   },
   "permission_mode": {
@@ -48,7 +48,7 @@
   },
   "disallowed_tools": {
     "type": "string",
-    "description": "额外禁用的工具或规则（逗号分隔，与内置敏感路径黑名单合并生效）",
+    "description": "额外禁用的工具或路径规则（逗号分隔；带路径的 Write/NotebookEdit 规范化为 Edit，Glob/Grep 规范化为 Read；与内置控制文件黑名单合并）",
     "default": ""
   },
   "add_dirs": {

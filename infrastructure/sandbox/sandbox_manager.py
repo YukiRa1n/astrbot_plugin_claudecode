@@ -26,6 +26,8 @@ import sys
 from enum import Enum
 from pathlib import Path
 
+from ...models import DEFAULT_ALLOWED_TOOLS
+
 logger = logging.getLogger("astrbot")
 
 
@@ -169,25 +171,33 @@ class SandboxManager:
             self._backend = "none"
 
         self._probed = True
-        logger.info(
-            f"[Sandbox] Probed mode={self.mode.value} backend={self._backend}"
-        )
+        logger.info(f"[Sandbox] Probed mode={self.mode.value} backend={self._backend}")
         return self._backend
 
     def check_strict_requirements(self, allowed_tools: list[str] | None) -> str | None:
-        """Return an error string if ``strict`` mode cannot sandbox shell tools."""
-        if self.mode != SandboxMode.STRICT:
+        """Require filesystem isolation for shell tools in auto and strict modes.
+
+        Args:
+            allowed_tools: Tool names or scoped rules; None uses the defaults.
+
+        Returns:
+            A diagnostic when shell execution lacks a filesystem sandbox.
+        """
+        if self.mode == SandboxMode.OFF:
             return None
-        tools = set(allowed_tools or [])
+        rules = DEFAULT_ALLOWED_TOOLS if allowed_tools is None else allowed_tools
+        tools = {rule.split("(", 1)[0].strip() for rule in rules}
         shell_tools = tools & {"Bash", "PowerShell"}
         if not shell_tools:
             return None
         if self._backend in {"bwrap", "seatbelt"}:
             return None
         return (
-            "sandbox_mode='strict' 要求宿主具备内核级文件系统沙箱（Linux 需安装并允许 "
-            "bubblewrap/bwrap，macOS 需支持 sandbox-exec），当前环境不可用，已拒绝无沙箱执行 "
-            f"{sorted(shell_tools)}。请安装 bubblewrap、改用 sandbox_mode='auto'，或从 allowed_tools 移除壳工具。"
+            f"sandbox_mode='{self.mode.value}' 要求壳工具具备内核级文件系统沙箱，"
+            f"当前后端 {self._backend!r} 不满足要求，已拒绝执行 {sorted(shell_tools)}。"
+            "Linux 请安装并允许 bubblewrap/bwrap，macOS 需支持 sandbox-exec；"
+            "Windows 请使用 WSL2 或容器，或从 allowed_tools 移除 Bash/PowerShell。"
+            "仅在可信隔离环境内显式设置 sandbox_mode='off' 才允许无沙箱执行。"
         )
 
     def write_claude_sandbox_settings(
@@ -224,19 +234,11 @@ class SandboxManager:
         if isolated_settings_file is not None:
             deny_read.append(str(isolated_settings_file).replace("\\", "/"))
 
-        # On Windows AUTO mode, Claude Code's internal feature gate for Windows
-        # sandbox may be inactive; allowUnsandboxedCommands must only be False
-        # when kernel sandboxing is active or mode is STRICT.
-        strict_unsandboxed_block = self.mode == SandboxMode.STRICT or self._backend in {
-            "bwrap",
-            "seatbelt",
-        }
-
         payload = {
             "sandbox": {
                 "enabled": self.mode != SandboxMode.OFF,
                 "autoAllowBashIfSandboxed": True,
-                "allowUnsandboxedCommands": not strict_unsandboxed_block,
+                "allowUnsandboxedCommands": self.mode == SandboxMode.OFF,
                 "filesystem": {
                     "allowWrite": allow_write,
                     "denyWrite": deny_write,

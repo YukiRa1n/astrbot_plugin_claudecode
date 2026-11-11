@@ -59,6 +59,8 @@ class ClaudeExecutor:
         self._process_runner = process_runner or ProcessRunner()
         self._output_parser = output_parser or OutputParser()
         self._semaphore = asyncio.Semaphore(max(1, max_concurrency))
+        self._execution_tasks: set[asyncio.Task] = set()
+        self._closed = False
 
     @property
     def config(self) -> ClaudeConfig:
@@ -75,16 +77,22 @@ class ClaudeExecutor:
         """Probe OS sandbox backend and write initial Claude sandbox settings."""
         backend = await self.sandbox_manager.probe()
         isolated_settings = (
-            self.config_manager.isolated_settings_file
-            if self.config_manager
-            else None
+            self.config_manager.isolated_settings_file if self.config_manager else None
         )
         self.sandbox_manager.write_claude_sandbox_settings(isolated_settings)
         return backend
 
     async def shutdown(self) -> None:
-        """Terminate all running Claude subprocesses / Windows jobs."""
+        """Close the executor and wait for running and queued tasks to stop."""
+        self._closed = True
+        pending = [
+            task for task in self._execution_tasks if task is not asyncio.current_task()
+        ]
+        for task in pending:
+            task.cancel()
         await self._process_runner.cancel_all()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def execute(self, task: str, timeout: int | None = None) -> dict:
         result = await self.execute_typed(task, timeout)
@@ -110,106 +118,133 @@ class ClaudeExecutor:
         task: str,
         timeout: int | None = None,
     ) -> Result[ExecutionResult, ExecutionError]:
-        task_preview = task[:50] + "..." if len(task) > 50 else task
-        logger.info(f"[ClaudeExecutor] execute_typed task={task_preview}")
-        start_time = time.time()
-        resolved_timeout = self._resolve_timeout(timeout)
-
-        strict_err = self.sandbox_manager.check_strict_requirements(
-            self.config.allowed_tools
-        )
-        if strict_err:
+        if self._closed:
             return err(
                 ExecutionError(
-                    code=ErrorCode.SANDBOX_UNAVAILABLE,
-                    message=strict_err,
-                    details={"backend": self.sandbox_manager.backend},
+                    code=ErrorCode.CANCELLED, message="Executor is shut down"
                 )
             )
-
-        isolated_settings = (
-            self.config_manager.isolated_settings_file
-            if self.config_manager
-            else None
-        )
-        sandbox_settings_path = self.sandbox_manager.write_claude_sandbox_settings(
-            isolated_settings
-        )
-
-        raw_cmd = self._command_builder.build(
-            task=task,
-            workspace=self.workspace,
-            config=self.config,
-            settings_file=sandbox_settings_path,
-            pass_task_via_stdin=True,
-        )
-        active_cfg_dir = (
-            self.config_manager.active_config_dir if self.config_manager else None
-        )
-        cmd_args = self.sandbox_manager.wrap_command(
-            raw_cmd, claude_config_dir=active_cfg_dir
-        )
-
-        env = self.sandbox_manager.get_sandbox_env()
-        is_isolated = False
-        if self.config_manager:
-            env.update(self.config_manager.get_execution_env())
-            is_isolated = self.config_manager.is_isolated
-
+        execution_task = asyncio.current_task()
+        if execution_task is not None:
+            self._execution_tasks.add(execution_task)
         try:
-            async with self._semaphore:
-                stdout, stderr, returncode = await self._process_runner.run(
-                    cmd_args=cmd_args,
-                    cwd=self.workspace,
-                    timeout=resolved_timeout,
-                    env=env,
-                    stdin_bytes=task.encode("utf-8"),
-                    is_isolated=is_isolated,
+            task_preview = task[:50] + "..." if len(task) > 50 else task
+            logger.info(f"[ClaudeExecutor] execute_typed task={task_preview}")
+            start_time = time.time()
+            resolved_timeout = self._resolve_timeout(timeout)
+
+            strict_err = self.sandbox_manager.check_strict_requirements(
+                self.config.allowed_tools
+            )
+            if strict_err:
+                return err(
+                    ExecutionError(
+                        code=ErrorCode.SANDBOX_UNAVAILABLE,
+                        message=strict_err,
+                        details={"backend": self.sandbox_manager.backend},
+                    )
                 )
 
-            duration_ms = (time.time() - start_time) * 1000
-            result = self._output_parser.parse(stdout, stderr, duration_ms, returncode)
-            logger.info(
-                f"[ClaudeExecutor] execute_typed completed success={result.is_ok()} duration_ms={duration_ms:.2f}"
+            isolated_settings = (
+                self.config_manager.isolated_settings_file
+                if self.config_manager
+                else None
             )
-            return result
+            sandbox_settings_path = self.sandbox_manager.write_claude_sandbox_settings(
+                isolated_settings
+            )
 
-        except asyncio.TimeoutError:
-            logger.warning(f"[ClaudeExecutor] TIMEOUT after {resolved_timeout}s")
-            return err(
-                ExecutionError(
-                    code=ErrorCode.TIMEOUT,
-                    message=f"Task execution exceeded {resolved_timeout}s timeout",
-                    details={"task_preview": task_preview, "timeout": resolved_timeout},
+            raw_cmd = self._command_builder.build(
+                task=task,
+                workspace=self.workspace,
+                config=self.config,
+                settings_file=sandbox_settings_path,
+                pass_task_via_stdin=True,
+            )
+            active_cfg_dir = (
+                self.config_manager.active_config_dir if self.config_manager else None
+            )
+            cmd_args = self.sandbox_manager.wrap_command(
+                raw_cmd, claude_config_dir=active_cfg_dir
+            )
+
+            env = self.sandbox_manager.get_sandbox_env()
+            is_isolated = False
+            if self.config_manager:
+                env.update(self.config_manager.get_execution_env())
+                is_isolated = self.config_manager.is_isolated
+
+            try:
+                async with self._semaphore:
+                    if self._closed:
+                        return err(
+                            ExecutionError(
+                                code=ErrorCode.CANCELLED,
+                                message="Executor is shut down",
+                            )
+                        )
+                    stdout, stderr, returncode = await self._process_runner.run(
+                        cmd_args=cmd_args,
+                        cwd=self.workspace,
+                        timeout=resolved_timeout,
+                        env=env,
+                        stdin_bytes=task.encode("utf-8"),
+                        is_isolated=is_isolated,
+                    )
+
+                duration_ms = (time.time() - start_time) * 1000
+                result = self._output_parser.parse(
+                    stdout, stderr, duration_ms, returncode
                 )
-            )
-
-        except asyncio.CancelledError:
-            logger.warning("[ClaudeExecutor] Task cancelled; subprocess tree terminated")
-            raise
-
-        except FileNotFoundError:
-            logger.error("[ClaudeExecutor] Claude CLI binary not found")
-            return err(
-                ExecutionError(
-                    code=ErrorCode.NOT_INSTALLED,
-                    message="Claude CLI is not installed or not in PATH",
-                    details={"command": cmd_args[0]},
+                logger.info(
+                    f"[ClaudeExecutor] execute_typed completed success={result.is_ok()} duration_ms={duration_ms:.2f}"
                 )
-            )
+                return result
 
-        except Exception as exc:
-            logger.error(f"[ClaudeExecutor] Unexpected error: {exc}")
-            return err(
-                ExecutionError(
-                    code=ErrorCode.UNKNOWN,
-                    message=f"Unexpected error: {exc}",
-                    details={
-                        "exception_type": type(exc).__name__,
-                        "exception": str(exc),
-                    },
+            except asyncio.TimeoutError:
+                logger.warning(f"[ClaudeExecutor] TIMEOUT after {resolved_timeout}s")
+                return err(
+                    ExecutionError(
+                        code=ErrorCode.TIMEOUT,
+                        message=f"Task execution exceeded {resolved_timeout}s timeout",
+                        details={
+                            "task_preview": task_preview,
+                            "timeout": resolved_timeout,
+                        },
+                    )
                 )
-            )
+
+            except asyncio.CancelledError:
+                logger.warning(
+                    "[ClaudeExecutor] Task cancelled; subprocess tree terminated"
+                )
+                raise
+
+            except FileNotFoundError:
+                logger.error("[ClaudeExecutor] Claude CLI binary not found")
+                return err(
+                    ExecutionError(
+                        code=ErrorCode.NOT_INSTALLED,
+                        message="Claude CLI is not installed or not in PATH",
+                        details={"command": cmd_args[0]},
+                    )
+                )
+
+            except Exception as exc:
+                logger.error(f"[ClaudeExecutor] Unexpected error: {exc}")
+                return err(
+                    ExecutionError(
+                        code=ErrorCode.UNKNOWN,
+                        message=f"Unexpected error: {exc}",
+                        details={
+                            "exception_type": type(exc).__name__,
+                            "exception": str(exc),
+                        },
+                    )
+                )
+        finally:
+            if execution_task is not None:
+                self._execution_tasks.discard(execution_task)
 
 
 __all__ = ["ClaudeExecutor"]

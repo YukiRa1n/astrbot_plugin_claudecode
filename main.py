@@ -21,9 +21,24 @@ MAX_TASK_CHARS = 16000
 
 
 def _resolve_safe_workspace(data_dir: Path, raw_name: str | None) -> Path:
-    """Resolve ``workspace_name`` strictly inside ``data_dir`` (blocks traversal & symlinks)."""
+    """Resolve a workspace without exposing plugin credentials or sandbox policy.
+
+    Args:
+        data_dir: Plugin data directory containing the workspace and internal state.
+        raw_name: Relative workspace name; invalid names fall back to workspace.
+
+    Returns:
+        A strict subdirectory of data_dir outside protected internal directories.
+
+    Raises:
+        RuntimeError: The fallback workspace resolves to an unsafe location.
+        OSError: The workspace cannot be created or resolved.
+    """
     data_root = data_dir.resolve()
     data_root.mkdir(parents=True, exist_ok=True)
+    protected_roots = tuple(
+        (data_root / name).resolve() for name in (".claude_isolated", ".sandbox")
+    )
 
     name = str(raw_name or "").strip().replace("\\", "/")
     if (
@@ -42,24 +57,30 @@ def _resolve_safe_workspace(data_dir: Path, raw_name: str | None) -> Path:
     candidate = data_root / name
     try:
         resolved = candidate.resolve()
-        if not resolved.is_relative_to(data_root):
-            raise ValueError("workspace resolves outside plugin data dir")
+        if (
+            resolved == data_root
+            or not resolved.is_relative_to(data_root)
+            or any(resolved.is_relative_to(root) for root in protected_roots)
+        ):
+            raise ValueError(
+                "workspace overlaps protected plugin data or escapes data dir"
+            )
     except (OSError, ValueError) as exc:
         logger.warning(
             f"[PROCESS] Workspace {candidate} rejected ({exc}), falling back to 'workspace'"
         )
         candidate = data_root / "workspace"
-        if candidate.is_symlink():
-            target = candidate.resolve()
-            if not target.is_relative_to(data_root):
-                raise RuntimeError(
-                    f"Fallback workspace {candidate} is a symlink outside {data_root}"
-                ) from exc
 
     candidate.mkdir(parents=True, exist_ok=True)
     final = candidate.resolve()
-    if not final.is_relative_to(data_root):
-        raise RuntimeError(f"Workspace {final} escaped plugin data dir {data_root}")
+    if (
+        final == data_root
+        or not final.is_relative_to(data_root)
+        or any(final.is_relative_to(root) for root in protected_roots)
+    ):
+        raise RuntimeError(
+            f"Workspace {final} overlaps protected plugin data or escapes {data_root}"
+        )
     return final
 
 
@@ -137,6 +158,7 @@ class ClaudeCodePlugin(Star):
 
     async def terminate(self):
         """Terminate running Claude jobs and preview HTTP server on unload."""
+        self._config_ready = False
         if self._init_task and not self._init_task.done():
             self._init_task.cancel()
             try:
@@ -291,7 +313,11 @@ class ClaudeCodePlugin(Star):
         context = f"\n[诊断输出尾部]\n{stderr_tail}" if stderr_tail else ""
         if err_code == "SANDBOX_UNAVAILABLE":
             return f"沙箱环境不满足要求: {err_msg}"
-        if err_code == "TIMEOUT" or "TIMEOUT" in str(err_msg) or "exceeded" in str(err_msg):
+        if (
+            err_code == "TIMEOUT"
+            or "TIMEOUT" in str(err_msg)
+            or "exceeded" in str(err_msg)
+        ):
             return (
                 f"任务执行超时: {err_msg}。提示: 请将任务拆分为更小的步骤，"
                 f"或缩小扫描/构建范围后重试。{context}"
