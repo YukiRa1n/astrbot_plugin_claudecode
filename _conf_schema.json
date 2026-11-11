@@ -1,82 +1,89 @@
 {
   "workspace_name": {
     "type": "string",
-    "description": "工作目录名称",
+    "description": "工作目录名称（位于插件数据目录内，自动拦截越界路径与软链）",
     "default": "workspace"
   },
   "claude_md": {
     "type": "string",
-    "description": "CLAUDE.md内容(项目指令,让Claude Code更好理解任务)",
+    "description": "CLAUDE.md 项目指令内容（写入工作区供 Claude Code 自动理解上下文）",
     "default": ""
   },
   "auth_token": {
     "type": "string",
-    "description": "Anthropic Auth Token (优先使用)。留空则使用全局模式（claude CLI 本机登录）",
+    "description": "Anthropic Auth Token（优先使用；填写后自动启用外部 CLAUDE_CONFIG_DIR 纯净隔离）",
     "default": ""
   },
   "api_key": {
     "type": "string",
-    "description": "Anthropic API Key。留空则使用全局模式（claude CLI 本机登录）",
+    "description": "Anthropic API Key（留空且无 auth_token 时使用本机登录或宿主环境变量全局模式）",
     "default": ""
   },
   "api_base_url": {
     "type": "string",
-    "description": "API Base URL (自定义中转地址，需同时填写 auth_token 或 api_key)",
+    "description": "自定义 API Base URL（使用中转地址时需同时填写 auth_token 或 api_key）",
     "default": ""
   },
   "model": {
     "type": "string",
-    "description": "模型名称(opus/sonnet或完整名如claude-opus-4-5-20250929,留空使用默认)",
+    "description": "模型名称（如 opus、sonnet 或完整模型 ID，留空跟随默认设置）",
     "default": ""
   },
-  "auto_install_claude": {
-    "type": "bool",
-    "description": "插件加载时自动安装Claude Code CLI",
-    "default": false
-  },
-  "allowed_tools": {
+  "sandbox_mode": {
     "type": "string",
-    "description": "允许的工具(逗号分隔。注意：Bash 权限只匹配命令前缀、不是真正的文件系统隔离，路径穿越可绕过，默认禁用；Read/Write/Edit/Glob/Grep 限制在 workspace 目录下，额外目录需通过 add_dirs 显式添加)",
-    "default": "Read,Write,Edit,Glob,Grep"
-  },
-  "disallowed_tools": {
-    "type": "string",
-    "description": "禁用的工具(逗号分隔)",
-    "default": ""
+    "options": ["auto", "strict", "off"],
+    "description": "无头沙箱级别：auto 自动启用 Linux bwrap / macOS Seatbelt / Windows Job Object 与路径白名单；strict 强制要求内核级文件系统沙箱否则拒绝壳命令；off 仅保留权限白名单与进程树管控（适合受限无特权容器）",
+    "default": "auto"
   },
   "permission_mode": {
     "type": "string",
-    "description": "权限模式(acceptEdits/plan/default)。注意：非交互模式(-p)下 default 无法写文件，需写文件请用 acceptEdits；禁止 dontAsk",
-    "default": "acceptEdits"
+    "options": ["dontAsk", "acceptEdits", "plan", "bypassPermissions", "default"],
+    "description": "无头权限模式：dontAsk（推荐，工作区内白名单工具自动放行、越界一律拒绝）；acceptEdits（工作区内自动写文件，允许跨目录只读）；plan（只读规划）；bypassPermissions（跳过内置确认，仅建议在 bwrap/容器内使用）",
+    "default": "dontAsk"
+  },
+  "allowed_tools": {
+    "type": "string",
+    "description": "允许的工具（逗号分隔；读写搜索工具自动限制在工作区与 add_dirs 内，清空则禁用全部工具）",
+    "default": "Bash,Read,Write,Edit,Glob,Grep,WebFetch"
+  },
+  "disallowed_tools": {
+    "type": "string",
+    "description": "额外禁用的工具或规则（逗号分隔，与内置敏感路径黑名单合并生效）",
+    "default": ""
   },
   "add_dirs": {
     "type": "string",
-    "description": "额外允许访问的目录(逗号分隔)",
+    "description": "额外允许访问的目录（逗号分隔，同时同步至沙箱可写路径与工具白名单）",
     "default": ""
   },
   "skills_to_install": {
     "type": "string",
-    "description": "要安装的Skills(逗号分隔)",
+    "description": "启动时自动安装的官方插件市场 Skills（逗号分隔）",
     "default": ""
+  },
+  "auto_install_claude": {
+    "type": "bool",
+    "description": "未检测到 claude CLI 时自动安装（优先官方原生安装包，回退 npm）",
+    "default": false
   },
   "max_turns": {
     "type": "int",
-    "description": "单次任务最大轮数",
+    "description": "单次任务最大执行轮数（1-200）",
     "default": 15
   },
   "timeout_seconds": {
     "type": "int",
-    "description": "任务超时时间(秒)",
+    "description": "单次任务超时秒数（10-600）",
     "default": 180
   },
   "http_server_port": {
     "type": "int",
-    "description": "HTTP服务器端口(用于网页部署,0表示禁用)",
+    "description": "本地预览 HTTP 端口（仅绑定 127.0.0.1 服务 workspace/dist，0 表示禁用）",
     "default": 0
   },
   "restrict_to_admin": {
     "type": "bool",
-    "description": "仅允许管理员调用 Claude 工具",
+    "description": "仅允许 AstrBot 管理员触发 claude_code 工具",
     "default": true
   }
 }

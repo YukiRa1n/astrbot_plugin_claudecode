@@ -1,99 +1,66 @@
-"""
-Mock Process Runner - Mock subprocess execution for testing.
-"""
+"""Mock Process Runner for unit testing."""
 
-import asyncio
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 
 class MockProcessRunner:
-    """
-    Mock process runner for testing.
-
-    Implements IProcessRunner interface with configurable responses.
-    """
+    """Implements ``IProcessRunner`` with call recording."""
 
     def __init__(
         self,
         stdout: str = "",
         stderr: str = "",
         returncode: int = 0,
-        error: Exception | None = None,
-        stream_lines: list[str] = None,
+        error: BaseException | None = None,
     ):
-        """
-        Initialize mock runner.
-
-        Args:
-            stdout: Standard output to return
-            stderr: Standard error to return
-            returncode: Return code
-            error: Optional exception to raise
-            stream_lines: Lines to yield in streaming mode
-        """
         self.stdout = stdout
         self.stderr = stderr
         self.returncode = returncode
         self.error = error
-        self.stream_lines = stream_lines or []
 
-        # Call tracking
         self.call_count = 0
+        self.cancel_called = False
         self.last_cmd_args: list[str] = []
         self.last_cwd: Path | None = None
         self.last_timeout: int | None = None
+        self.last_env: dict[str, str] | None = None
+        self.last_stdin_bytes: bytes | None = None
+        self.last_is_isolated: bool = False
+
+    async def cancel_all(self) -> None:
+        self.cancel_called = True
 
     async def run(
         self,
         cmd_args: list[str],
         cwd: Path,
         timeout: int,
+        env: dict[str, str] | None = None,
+        *,
+        stdin_bytes: bytes | None = None,
+        is_isolated: bool = False,
     ) -> tuple[str, str, int]:
-        """
-        Mock run command.
-
-        Records call and returns configured response.
-        """
         self.call_count += 1
         self.last_cmd_args = cmd_args
         self.last_cwd = cwd
         self.last_timeout = timeout
+        self.last_env = env
+        self.last_stdin_bytes = stdin_bytes
+        self.last_is_isolated = is_isolated
 
-        if self.error:
+        if self.error is not None:
             raise self.error
-
         return self.stdout, self.stderr, self.returncode
 
-    async def run_stream(
-        self,
-        cmd_args: list[str],
-        cwd: Path,
-        timeout: int,
-    ) -> AsyncIterator[bytes]:
-        """
-        Mock streaming run.
-
-        Yields configured stream lines.
-        """
-        self.call_count += 1
-        self.last_cmd_args = cmd_args
-        self.last_cwd = cwd
-        self.last_timeout = timeout
-
-        if self.error:
-            raise self.error
-
-        for line in self.stream_lines:
-            yield (line + "\n").encode("utf-8")
-            await asyncio.sleep(0)  # Yield control
-
-    def reset(self):
-        """Reset call tracking."""
+    def reset(self) -> None:
         self.call_count = 0
+        self.cancel_called = False
         self.last_cmd_args = []
         self.last_cwd = None
         self.last_timeout = None
+        self.last_env = None
+        self.last_stdin_bytes = None
+        self.last_is_isolated = False
 
 
 __all__ = ["MockProcessRunner"]

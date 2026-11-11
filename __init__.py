@@ -1,34 +1,23 @@
-"""
-AstrBot Claude Code Plugin
-
-Integrates Claude Code CLI as an LLM function tool.
-Following Unix philosophy: explicit I/O, composable modules, single responsibility.
-
-Architecture (v3.0 - Onion Architecture):
-- domain/: Core interfaces and error types (no external dependencies)
-- application/: Use case orchestration (executor facade)
-- infrastructure/: Concrete implementations (process, stream, config, installer)
-- utils/: Cross-cutting concerns (decorators, platform compatibility)
-"""
+"""AstrBot Claude Code Plugin (Headless Sandboxed Architecture)."""
 
 __version__ = "3.0.0"
 
-# Re-export plugin class
-# Re-export application layer
 from .application import ClaudeExecutor
-
-# Re-export infrastructure components
 from .infrastructure import (
-    ChunkParser,
+    CLIInstaller,
     CommandBuilder,
     ConfigValidator,
-    ConfigWriter,
+    MarketplaceManager,
     OutputParser,
     PathResolver,
     ProcessRunner,
-    StreamProcessor,
+    SandboxManager,
+    SandboxMode,
+    ServerManager,
+    set_owner_only_permissions,
     validate_config,
 )
+
 try:
     from .main import ClaudeCodePlugin
 except ModuleNotFoundError as exc:
@@ -36,78 +25,63 @@ except ModuleNotFoundError as exc:
         raise
     ClaudeCodePlugin = None  # type: ignore[assignment]
 
-# Re-export types for backward compatibility
 from .models import (
-    ChunkType,
-    # Config types
+    DEFAULT_ALLOWED_TOOLS,
+    DEFAULT_MAX_TURNS,
+    DEFAULT_TIMEOUT_SECONDS,
     ClaudeConfig,
+    DomainError,
     Err,
-    # Error types
     ErrorCode,
     ExecutionError,
-    # Execution types
     ExecutionResult,
     IOError,
-    # Result pattern
     Ok,
-    ProgressCallback,
     Result,
-    StreamChunk,
     ValidationError,
     err,
     ok,
 )
-
-# Re-export utils
 from .utils import (
     is_process_running,
-    log_entry_exit,
-    retry,
+    resolve_command,
     start_background_process,
     terminate_process,
-    with_timeout,
 )
 
 __all__ = [
-    # Version
     "__version__",
-    # Plugin
+    "CLIInstaller",
     "ClaudeCodePlugin",
-    # Result pattern
-    "Ok",
-    "Err",
-    "Result",
-    "ok",
-    "err",
-    # Error types
-    "ErrorCode",
-    "ValidationError",
-    "ExecutionError",
-    "IOError",
-    # Execution types
-    "ExecutionResult",
-    "ChunkType",
-    "StreamChunk",
-    "ProgressCallback",
-    # Config types
     "ClaudeConfig",
-    # Application
     "ClaudeExecutor",
-    # Infrastructure
     "CommandBuilder",
-    "ProcessRunner",
-    "OutputParser",
-    "ChunkParser",
-    "StreamProcessor",
-    "PathResolver",
     "ConfigValidator",
-    "ConfigWriter",
-    "validate_config",
-    # Utils
-    "log_entry_exit",
-    "with_timeout",
-    "retry",
+    "DEFAULT_ALLOWED_TOOLS",
+    "DEFAULT_MAX_TURNS",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "DomainError",
+    "Err",
+    "ErrorCode",
+    "ExecutionError",
+    "ExecutionResult",
+    "IOError",
+    "MarketplaceManager",
+    "Ok",
+    "OutputParser",
+    "PathResolver",
+    "ProcessRunner",
+    "Result",
+    "SandboxManager",
+    "SandboxMode",
+    "ServerManager",
+    "ValidationError",
+    "err",
     "is_process_running",
+    "ok",
+    "resolve_command",
+    "set_owner_only_permissions",
     "start_background_process",
     "terminate_process",
+    "validate_config",
 ]

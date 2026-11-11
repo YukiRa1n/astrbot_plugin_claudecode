@@ -1,8 +1,5 @@
-"""
-Utils Layer - Cross-cutting concerns and utilities.
-"""
+"""Cross-platform utilities."""
 
-from .decorators import log_entry_exit, retry, with_timeout
 from .platform_compat import (
     is_process_running,
     resolve_command,
@@ -11,11 +8,8 @@ from .platform_compat import (
 )
 
 __all__ = [
-    "log_entry_exit",
-    "with_timeout",
-    "retry",
     "is_process_running",
+    "resolve_command",
     "start_background_process",
     "terminate_process",
-    "resolve_command",
 ]

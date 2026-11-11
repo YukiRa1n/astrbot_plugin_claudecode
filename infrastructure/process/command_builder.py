@@ -1,179 +1,186 @@
-"""
-Command Builder - Builds CLI command arguments.
-
-Single responsibility: Transform task + config into command arguments.
-No subprocess execution, no I/O - pure transformation.
-"""
+"""Command Builder - Pure transformation from task + config into headless CLI arguments."""
 
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...models import DEFAULT_ALLOWED_TOOLS
+
 if TYPE_CHECKING:
     from ...models import ClaudeConfig
 
+_FILE_SCOPED_TOOLS = frozenset({"Read", "Write", "Edit", "Glob", "Grep"})
+
+# Control files inside a working directory that could trigger code execution
+# (hooks, apiKeyHelper, MCP servers, git hooks) or leak local config if read/written.
+_PROTECTED_REL_RULES: tuple[tuple[str, str], ...] = (
+    ("Read", ".claude/**"),
+    ("Write", ".claude/**"),
+    ("Edit", ".claude/**"),
+    ("Glob", ".claude/**"),
+    ("Grep", ".claude/**"),
+    ("Write", ".git/hooks/**"),
+    ("Edit", ".git/hooks/**"),
+    ("Write", ".git/config"),
+    ("Edit", ".git/config"),
+    ("Write", ".mcp.json"),
+    ("Edit", ".mcp.json"),
+)
+
+
+def _to_claude_abs_prefix(path_str: str) -> str:
+    """Convert an absolute host path into Claude Code's ``//abs/path`` rule prefix."""
+    normalized = str(path_str).strip().replace("\\", "/").rstrip("/")
+    return f"//{normalized.lstrip('/')}"
+
 
 class CommandBuilder:
-    """
-    Builds Claude CLI command arguments.
-
-    Implements ICommandBuilder interface.
-    Pure function-like class: no side effects, deterministic output.
-    """
+    """Builds hardened headless ``claude -p`` command arguments."""
 
     def build(
         self,
         task: str,
         workspace: Path,
         config: "ClaudeConfig",
-        stream: bool = False,
+        *,
+        settings_file: Path | None = None,
+        pass_task_via_stdin: bool = True,
     ) -> list[str]:
-        """
-        Build command arguments for Claude CLI.
+        """Build command arguments for headless Claude CLI execution.
 
-        Args:
-            task: Task description
-            workspace: Working directory (used for Bash tool restriction)
-            config: Claude configuration
-            stream: Whether to use streaming output
-
-        Returns:
-            List of command arguments
+        By default ``pass_task_via_stdin=True`` omits ``task`` from ``argv`` so
+        the caller streams ``task`` over ``stdin``—eliminating ``--`` option
+        swallowing, Windows ``.cmd`` batch parsing issues, OS ``ARG_MAX`` limits,
+        and host process-list exposure. When ``pass_task_via_stdin=False``,
+        ``["--", task]`` is placed strictly at the end after all flags.
         """
-        output_format = "stream-json" if stream else "json"
-        # 任务以 '-' 开头时用 '--' 分隔，避免被 claude 解析为选项
-        task_arg = ["--", task] if task.startswith("-") else [task]
-        cmd_args = [
+        cmd_args: list[str] = [
             "claude",
             "-p",
-            *task_arg,
             "--output-format",
-            output_format,
+            "json",
+            "--no-session-persistence",
+            "--permission-prompts",
+            "none",
+            "--setting-sources",
+            "user",
+            "--strict-mcp-config",
         ]
 
-        # stream-json requires --verbose when using -p
-        if stream:
-            cmd_args.append("--verbose")
+        if settings_file is not None:
+            cmd_args.extend(["--settings", str(settings_file)])
 
-        # 非交互模式默认会持久化会话/提示/工具输出到磁盘（workspace 内），
-        # 敏感聊天内容可能被后续会话或备份恢复。显式关闭会话持久化。
-        cmd_args.append("--no-session-persistence")
-
-        # Add config-based arguments
         cmd_args.extend(self._build_tool_args(config, workspace))
         cmd_args.extend(self._build_permission_args(config))
         cmd_args.extend(self._build_dir_args(config))
         cmd_args.extend(self._build_model_args(config))
 
+        if not pass_task_via_stdin and task:
+            cmd_args.extend(["--", task])
+
         return cmd_args
 
     def _build_tool_args(self, config: "ClaudeConfig", workspace: Path) -> list[str]:
-        """Build tool restriction arguments."""
-        args = []
+        raw_tools = (
+            list(DEFAULT_ALLOWED_TOOLS)
+            if config.allowed_tools is None
+            else [t.strip() for t in config.allowed_tools if t and str(t).strip()]
+        )
 
-        if config.allowed_tools:
-            allowed, disallowed = self._process_allowed_tools(
-                config.allowed_tools, workspace, config.add_dirs or []
-            )
-            args.extend(["--allowedTools", allowed])
-
-            # 安全边界：Claude Code 的权限匹配基于命令字符串前缀（如
-            # Bash(<workspace>/*)），不解析 OS 路径。路径穿越（../../）可
-            # 绕过前缀匹配，因此 Bash 不能作为文件系统隔离手段。
-            # 默认禁用 Bash，仅当配置显式允许时才保留。
-            if "Bash" not in config.allowed_tools:
-                disallowed.append("Bash")
+        # Explicit empty list -> fail-closed: disable all built-in tools
+        if len(raw_tools) == 0:
+            disallowed = list(config.disallowed_tools or [])
+            args = ["--tools", ""]
             if disallowed:
-                args.extend(["--disallowedTools", ",".join(dict.fromkeys(disallowed))])
+                args.extend(
+                    ["--disallowedTools", ",".join(dict.fromkeys(disallowed))]
+                )
+            return args
+
+        base_tools: list[str] = []
+        for item in raw_tools:
+            base = item.split("(", 1)[0].strip()
+            if base:
+                base_tools.append(base)
+
+        allowed_rules, mandatory_disallowed = self._expand_tool_rules(
+            raw_tools, config.add_dirs or []
+        )
+
+        # Block shell tools unless explicitly included in allowed_tools
+        base_set = set(base_tools)
+        for shell_tool in ("Bash", "PowerShell"):
+            if shell_tool not in base_set:
+                mandatory_disallowed.append(shell_tool)
 
         if config.disallowed_tools:
-            tools = ",".join(config.disallowed_tools)
-            args.extend(["--disallowedTools", tools])
+            mandatory_disallowed.extend(
+                t.strip() for t in config.disallowed_tools if t and str(t).strip()
+            )
 
+        args = [
+            "--tools",
+            ",".join(dict.fromkeys(base_tools)),
+            "--allowedTools",
+            ",".join(dict.fromkeys(allowed_rules)),
+        ]
+        if mandatory_disallowed:
+            args.extend(
+                ["--disallowedTools", ",".join(dict.fromkeys(mandatory_disallowed))]
+            )
         return args
 
     def _build_permission_args(self, config: "ClaudeConfig") -> list[str]:
-        """Build permission mode arguments.
-
-        插件在非交互模式(-p)下运行 claude CLI。默认权限模式(default)在
-        非交互模式下无法写文件（端到端测试确认），会削弱工具的文件操作能力。
-        因此 default 映射为 acceptEdits：允许编辑/写文件，但危险命令仍需确认。
-        """
-        mode = config.permission_mode
+        mode = (config.permission_mode or "").strip()
         if not mode or mode == "default":
-            mode = "acceptEdits"
+            mode = "dontAsk"
         return ["--permission-mode", mode]
 
     def _build_dir_args(self, config: "ClaudeConfig") -> list[str]:
-        """Build additional directory arguments."""
-        args = []
+        args: list[str] = []
         if config.add_dirs:
             for d in config.add_dirs:
-                args.extend(["--add-dir", d])
+                cleaned = str(d).strip()
+                if cleaned:
+                    args.extend(["--add-dir", cleaned])
         if config.max_turns:
             args.extend(["--max-turns", str(config.max_turns)])
         return args
 
     def _build_model_args(self, config: "ClaudeConfig") -> list[str]:
-        """Build model selection arguments."""
         if config.model:
             return ["--model", config.model]
         return []
 
-    def _process_allowed_tools(
-        self, tools: list, workspace: Path, add_dirs: list | None = None
-    ) -> tuple[str, list[str]]:
-        """
-        Process allowed tools list, auto-add path restrictions.
+    @staticmethod
+    def _expand_tool_rules(
+        tools: list[str], add_dirs: list[str]
+    ) -> tuple[list[str], list[str]]:
+        """Expand bare file tools to ``./**`` + ``add_dirs`` globs and build deny rules."""
+        extra_prefixes = [
+            _to_claude_abs_prefix(d) for d in add_dirs if d and str(d).strip()
+        ]
 
-        Only the workspace and explicitly configured add_dirs are reachable by
-        file tools. This is a security boundary: chat messages are untrusted
-        input that drives the Claude Code agent, and unrestricted
-        Read/Write/Edit/Glob/Grep would allow reading/writing arbitrary files
-        on the host.
+        allowed_rules: list[str] = []
+        for item in tools:
+            # Keep pre-scoped rules like "Bash(git *)" verbatim
+            if "(" in item:
+                allowed_rules.append(item)
+                continue
+            if item in _FILE_SCOPED_TOOLS:
+                allowed_rules.append(f"{item}(./**)")
+                for prefix in extra_prefixes:
+                    allowed_rules.append(f"{item}({prefix}/**)")
+            else:
+                allowed_rules.append(item)
 
-        Args:
-            tools: List of tool names
-            workspace: Workspace path for tool restriction
-            add_dirs: Additional directories explicitly allowed by config
+        disallowed: list[str] = [
+            f"{tool}(./{rel})" for tool, rel in _PROTECTED_REL_RULES
+        ]
+        for prefix in extra_prefixes:
+            for tool, rel in _PROTECTED_REL_RULES:
+                disallowed.append(f"{tool}({prefix}/{rel})")
 
-        Returns:
-            ``(allowed_tools_csv, disallowed_rules)`` — the comma-separated
-            allowed tool list plus path rules that must be disallowed to keep
-            secrets out of the agent's reach.
-        """
-        # Paths the agent is allowed to touch: workspace + configured add_dirs
-        allowed_paths = [str(workspace)]
-        if add_dirs:
-            allowed_paths.extend(str(d) for d in add_dirs if str(d).strip())
-        # 规范化斜杠，并追加目录前缀规则
-        path_rules = [p.replace("\\", "/") for p in allowed_paths]
-
-        # 受路径限制的工具：目录参数为 workspace（Bash 使用子目录通配）
-        dir_restricted = {
-            "Bash": [f"Bash({p}/*)" for p in path_rules],
-            "Read": [f"Read({p})" for p in path_rules],
-            "Write": [f"Write({p})" for p in path_rules],
-            "Edit": [f"Edit({p})" for p in path_rules],
-            "Glob": [f"Glob({p})" for p in path_rules],
-            "Grep": [f"Grep({p})" for p in path_rules],
-        }
-
-        # 敏感文件排除：隔离配置（.claude/settings.json）包含明文密钥，
-        # 即使 agent 可访问 workspace 也不应读到这些文件。
-        # Claude Code 权限匹配基于前缀，`Read(<workspace>)` 覆盖整个目录，
-        # 必须显式加入 disallowed 规则才能拦截。
-        processed = []
-        disallowed: list[str] = []
-        for tool in tools:
-            processed.extend(dir_restricted.get(tool, [tool]))
-            if tool in {"Read", "Glob", "Grep"}:
-                for p in path_rules:
-                    if tool == "Read":
-                        disallowed.append(f"Read({p}/.claude/settings.json)")
-                        disallowed.append(f"Read({p}/.claude.json)")
-                    else:
-                        disallowed.append(f"{tool}({p}/.claude/**)")
-        return ",".join(processed), disallowed
+        return allowed_rules, disallowed
 
 
 __all__ = ["CommandBuilder"]

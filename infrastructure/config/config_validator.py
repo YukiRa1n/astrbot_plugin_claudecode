@@ -1,9 +1,4 @@
-"""
-Config Validator - Validates Claude configuration.
-
-Single responsibility: Validate configuration and return Result.
-No I/O, no side effects - pure validation logic.
-"""
+"""Config Validator - Pure validation logic for ClaudeConfig."""
 
 import logging
 
@@ -14,61 +9,51 @@ logger = logging.getLogger("astrbot")
 
 
 class ConfigValidator:
-    """
-    Validates Claude configuration.
+    """Validates ClaudeConfig fields and cross-field constraints."""
 
-    Implements IConfigValidator interface.
-    Pure validation logic with no side effects.
-    """
-
-    VALID_PERMISSION_MODES = ["default", "acceptEdits", "plan"]
+    VALID_PERMISSION_MODES = (
+        "dontAsk",
+        "acceptEdits",
+        "plan",
+        "bypassPermissions",
+        "default",
+        "auto",
+    )
+    VALID_SANDBOX_MODES = ("auto", "strict", "off")
     MIN_TIMEOUT = 10
     MAX_TIMEOUT = 600
+    MIN_TURNS = 1
+    MAX_TURNS = 200
 
     def validate(self, config: ClaudeConfig) -> Result[ClaudeConfig, ValidationError]:
-        """
-        Validate configuration and return result.
-
-        Args:
-            config: Configuration to validate
-
-        Returns:
-            Result containing validated config or ValidationError
-        """
-        logger.debug(
-            f"[ConfigValidator] Validating: auth_present={bool(config.auth_token or config.api_key)}"
-        )
-
-        # Check authentication
         auth_error = self._validate_auth(config)
         if auth_error:
             return err(auth_error)
 
-        # Check permission mode
         mode_error = self._validate_permission_mode(config)
         if mode_error:
             return err(mode_error)
 
-        # Check timeout range
+        sandbox_error = self._validate_sandbox_mode(config)
+        if sandbox_error:
+            return err(sandbox_error)
+
         timeout_error = self._validate_timeout(config)
         if timeout_error:
             return err(timeout_error)
 
-        logger.debug("[ConfigValidator] Validation passed")
+        turns_error = self._validate_max_turns(config)
+        if turns_error:
+            return err(turns_error)
+
         return ok(config)
 
     def _error(self, field: str, message: str) -> ValidationError:
-        """构造错误并记录警告日志。"""
         error = ValidationError(field, message)
         logger.warning(f"[ConfigValidator] {error}")
         return error
 
     def _validate_auth(self, config: ClaudeConfig) -> ValidationError | None:
-        """Validate authentication configuration.
-
-        已配置凭据则视为隔离模式并放行；未配置则依赖本地登录（全局模式）。
-        仅当配置了 api_base_url 但无凭据时拒绝——隔离模式需要密钥。
-        """
         if config.auth_token or config.api_key:
             return None
         if config.api_base_url:
@@ -77,41 +62,59 @@ class ConfigValidator:
             )
         return None
 
-    def _validate_permission_mode(self, config: ClaudeConfig) -> ValidationError | None:
-        """Validate permission mode."""
+    def _validate_permission_mode(
+        self, config: ClaudeConfig
+    ) -> ValidationError | None:
         if (
             config.permission_mode is not None
             and config.permission_mode not in self.VALID_PERMISSION_MODES
         ):
             return self._error(
                 "permission_mode",
-                f"无效的权限模式: {config.permission_mode}, 有效值: {self.VALID_PERMISSION_MODES}",
+                f"无效的权限模式: {config.permission_mode}, 有效值: {list(self.VALID_PERMISSION_MODES)}",
+            )
+        return None
+
+    def _validate_sandbox_mode(self, config: ClaudeConfig) -> ValidationError | None:
+        if (
+            config.sandbox_mode is not None
+            and config.sandbox_mode not in self.VALID_SANDBOX_MODES
+        ):
+            return self._error(
+                "sandbox_mode",
+                f"无效的沙箱模式: {config.sandbox_mode}, 有效值: {list(self.VALID_SANDBOX_MODES)}",
             )
         return None
 
     def _validate_timeout(self, config: ClaudeConfig) -> ValidationError | None:
-        """Validate timeout range."""
-        if config.timeout_seconds is None:
+        val = config.timeout_seconds
+        if val is None:
             return None
-        if (
-            config.timeout_seconds < self.MIN_TIMEOUT
-            or config.timeout_seconds > self.MAX_TIMEOUT
-        ):
+        if isinstance(val, bool) or not isinstance(val, int):
+            return self._error("timeout_seconds", f"超时时间必须为整数, 当前值: {val!r}")
+        if val < self.MIN_TIMEOUT or val > self.MAX_TIMEOUT:
             return self._error(
                 "timeout_seconds",
-                f"超时时间应在{self.MIN_TIMEOUT}-{self.MAX_TIMEOUT}秒之间, 当前值: {config.timeout_seconds}",
+                f"超时时间应在 {self.MIN_TIMEOUT}-{self.MAX_TIMEOUT} 秒之间, 当前值: {val}",
+            )
+        return None
+
+    def _validate_max_turns(self, config: ClaudeConfig) -> ValidationError | None:
+        val = config.max_turns
+        if val is None:
+            return None
+        if isinstance(val, bool) or not isinstance(val, int):
+            return self._error("max_turns", f"最大轮数必须为整数, 当前值: {val!r}")
+        if val < self.MIN_TURNS or val > self.MAX_TURNS:
+            return self._error(
+                "max_turns",
+                f"最大轮数应在 {self.MIN_TURNS}-{self.MAX_TURNS} 之间, 当前值: {val}",
             )
         return None
 
 
-# Standalone function for backward compatibility
 def validate_config(config: ClaudeConfig) -> Result[ClaudeConfig, ValidationError]:
-    """
-    Validate Claude configuration (standalone function).
-
-    This function is provided for backward compatibility with existing code.
-    New code should use ConfigValidator class directly.
-    """
+    """Validate Claude configuration."""
     return ConfigValidator().validate(config)
 
 

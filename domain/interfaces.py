@@ -1,14 +1,10 @@
-"""
-Domain Interfaces - Core contracts for dependency inversion.
-
-All infrastructure implementations MUST implement these interfaces.
-This enables testing with mocks and swapping implementations.
-"""
+"""Domain Interfaces - Core contracts for dependency inversion."""
 
 from abc import abstractmethod
-from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+from .errors import ValidationError
 
 if TYPE_CHECKING:
     from ..models import (
@@ -16,7 +12,6 @@ if TYPE_CHECKING:
         ExecutionError,
         ExecutionResult,
         Result,
-        StreamChunk,
     )
 
 
@@ -30,26 +25,15 @@ class ICommandBuilder(Protocol):
         task: str,
         workspace: Path,
         config: "ClaudeConfig",
-        stream: bool = False,
-    ) -> list[str]:
-        """
-        Build command arguments for Claude CLI.
-
-        Args:
-            task: Task description
-            workspace: Working directory
-            config: Claude configuration
-            stream: Whether to use streaming output
-
-        Returns:
-            List of command arguments
-        """
-        ...
+        *,
+        settings_file: Path | None = None,
+        pass_task_via_stdin: bool = True,
+    ) -> list[str]: ...
 
 
 @runtime_checkable
 class IProcessRunner(Protocol):
-    """Executes subprocess commands."""
+    """Executes subprocess commands with bounded I/O and process-tree cleanup."""
 
     @abstractmethod
     async def run(
@@ -57,39 +41,11 @@ class IProcessRunner(Protocol):
         cmd_args: list[str],
         cwd: Path,
         timeout: int,
-    ) -> tuple[str, str, int]:
-        """
-        Run command and return output.
-
-        Args:
-            cmd_args: Command arguments
-            cwd: Working directory
-            timeout: Timeout in seconds
-
-        Returns:
-            Tuple of (stdout, stderr, returncode)
-        """
-        ...
-
-    @abstractmethod
-    async def run_stream(
-        self,
-        cmd_args: list[str],
-        cwd: Path,
-        timeout: int,
-    ) -> AsyncIterator[bytes]:
-        """
-        Run command with streaming output.
-
-        Args:
-            cmd_args: Command arguments
-            cwd: Working directory
-            timeout: Timeout in seconds
-
-        Yields:
-            Output bytes as they arrive
-        """
-        ...
+        env: dict[str, str] | None = None,
+        *,
+        stdin_bytes: bytes | None = None,
+        is_isolated: bool = False,
+    ) -> tuple[str, str, int]: ...
 
 
 @runtime_checkable
@@ -102,37 +58,8 @@ class IOutputParser(Protocol):
         stdout: str,
         stderr: str,
         duration_ms: float,
-    ) -> "Result[ExecutionResult, ExecutionError]":
-        """
-        Parse CLI output into ExecutionResult.
-
-        Args:
-            stdout: Standard output
-            stderr: Standard error
-            duration_ms: Execution duration
-
-        Returns:
-            Result containing ExecutionResult or ExecutionError
-        """
-        ...
-
-
-@runtime_checkable
-class IChunkParser(Protocol):
-    """Parses streaming output chunks."""
-
-    @abstractmethod
-    def parse_line(self, line: str) -> Optional["StreamChunk"]:
-        """
-        Parse a single line of streaming output.
-
-        Args:
-            line: Raw line from stdout
-
-        Returns:
-            StreamChunk if parseable, None otherwise
-        """
-        ...
+        returncode: int | None = None,
+    ) -> "Result[ExecutionResult, ExecutionError]": ...
 
 
 @runtime_checkable
@@ -141,36 +68,15 @@ class IPathResolver(Protocol):
 
     @property
     @abstractmethod
-    def claude_dir(self) -> Path:
-        """Path to ~/.claude directory."""
-        ...
+    def claude_dir(self) -> Path: ...
 
     @property
     @abstractmethod
-    def settings_file(self) -> Path:
-        """Path to settings.json."""
-        ...
+    def settings_file(self) -> Path: ...
 
     @property
     @abstractmethod
-    def claude_json(self) -> Path:
-        """Path to ~/.claude.json."""
-        ...
-
-
-@runtime_checkable
-class IConfigWriter(Protocol):
-    """Writes configuration files."""
-
-    @abstractmethod
-    def write_settings(self, settings: dict, path: Path) -> "Result[None, IOError]":
-        """Write settings to file."""
-        ...
-
-    @abstractmethod
-    def write_claude_json(self, data: dict, path: Path) -> "Result[None, IOError]":
-        """Write .claude.json file."""
-        ...
+    def claude_json(self) -> Path: ...
 
 
 @runtime_checkable
@@ -180,10 +86,13 @@ class IConfigValidator(Protocol):
     @abstractmethod
     def validate(
         self, config: "ClaudeConfig"
-    ) -> "Result[ClaudeConfig, ValidationError]":
-        """Validate configuration and return result."""
-        ...
+    ) -> "Result[ClaudeConfig, ValidationError]": ...
 
 
-# Import error types for type hints
-from .errors import IOError, ValidationError
+__all__ = [
+    "ICommandBuilder",
+    "IConfigValidator",
+    "IOutputParser",
+    "IPathResolver",
+    "IProcessRunner",
+]

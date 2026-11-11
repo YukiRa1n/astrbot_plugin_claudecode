@@ -1,8 +1,4 @@
-"""
-Domain Layer - Core business types and interfaces.
-
-This layer has NO external dependencies and defines the core contracts.
-"""
+"""Domain Layer - Core business types and interfaces."""
 
 from .errors import (
     DomainError,
@@ -12,28 +8,22 @@ from .errors import (
     ValidationError,
 )
 from .interfaces import (
-    IChunkParser,
     ICommandBuilder,
     IConfigValidator,
-    IConfigWriter,
     IOutputParser,
     IPathResolver,
     IProcessRunner,
 )
 
 __all__ = [
-    # Interfaces
-    "ICommandBuilder",
-    "IProcessRunner",
-    "IOutputParser",
-    "IChunkParser",
-    "IPathResolver",
-    "IConfigWriter",
-    "IConfigValidator",
-    # Errors
     "DomainError",
-    "ValidationError",
-    "ExecutionError",
-    "IOError",
     "ErrorCode",
+    "ExecutionError",
+    "ICommandBuilder",
+    "IConfigValidator",
+    "IOError",
+    "IOutputParser",
+    "IPathResolver",
+    "IProcessRunner",
+    "ValidationError",
 ]

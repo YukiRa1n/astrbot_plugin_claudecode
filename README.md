@@ -1,48 +1,91 @@
-
-
 # AstrBot Plugin: Claude Code
 
-> **注意**: 测试版本，为避免 AI 执行危险操作，建议仅用于个人测试。喜欢的话给个 Star，有问题欢迎提 Issue/PR。
+将 Claude Code CLI 作为受多层沙箱保护的无头（Headless）LLM 编程工具接入 AstrBot，支持在聊天中自动完成代码编写、调试重构、运行测试与技术分析。
 
-将 Claude Code CLI 作为 LLM 函数工具集成到 AstrBot。
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![AstrBot](https://img.shields.io/badge/AstrBot-Plugin-orange.svg)](https://github.com/AstrBotDevs/AstrBot)
+[![Version](https://img.shields.io/badge/version-3.0.0-green.svg)](metadata.yaml)
 
-## 功能
+[核心特性](#核心特性) · [无头沙箱机制](#无头沙箱机制) · [安装](#安装) · [配置](#配置)
 
-- 调用 Claude Code 执行编程任务
-- 支持配置面板管理
-- 自动安装 Claude Code CLI
+## 核心特性
+
+- **无头全能力执行**：针对 `claude -p` 无人工审批场景深度适配，默认自动放行工作区内的文件读写搜索、命令行执行（`Bash`）与网页检索（`WebFetch`），不因等待终端确认卡死。
+- **多层纵深沙箱**：结合 OS 级隔离（Linux `bubblewrap`、macOS Seatbelt、Windows Job Object）与 Claude Code 原生路径权限引擎，严格限制越界访问与控制文件篡改。
+- **双模式纯净凭据**：支持直接复用本机 `claude` 登录态（全局模式），或在填写 `auth_token` / `api_key` 时通过独立外部 `CLAUDE_CONFIG_DIR` 纯净隔离，绝不污染宿主机 `~/.claude` 或将密钥暴露在工作区内。
+- **标准输入安全传参**：任务内容全程通过 `stdin` 管道流式传入，彻底规避命令行选项吞参、Windows `.cmd` 批处理解析风险、参数长度上限及宿主进程列表泄密。
+- **全生命周期管控**：内置并发信号量与跨平台进程树回收，在 AstrBot 工具超时取消或插件卸载时原子终止全部派生子进程，防止孤儿进程持续消耗额度。
+
+## 无头沙箱机制
+
+插件在放开工作区内日常开发权限的同时，通过四层边界保护宿主机与 AstrBot 核心配置：
+
+1. **外层系统沙箱（`sandbox_mode`）**：
+   - **Linux（`bwrap`）**：只读挂载根文件系统，用临时文件系统遮蔽 AstrBot 主配置目录（`cmd_config.json`）与 `~/.ssh`、`~/.aws`、`~/.gnupg` 等凭据路径，仅将 `workspace`、沙箱专属临时目录与显式 `add_dirs` 设为可写。
+   - **macOS（`sandbox-exec`）**：动态生成 Seatbelt 策略，默认禁止工作区外一切文件写入，并拦截宿主敏感密钥与 AstrBot 配置文件读取。
+   - **Windows（Job Object）**：在挂起态将 `claude` 绑定至带 `KILL_ON_JOB_CLOSE` 与活动进程数上限（防进程炸弹）的内核作业对象，统一隔离 `TMP`/`TEMP` 目录与环境变量。
+2. **Claude 原生沙箱与配置锁定**：每次调用自动注入工作区外的受控 `--settings` 沙箱策略，并强制开启 `--setting-sources user` 与 `--strict-mcp-config`，忽略工作区内任何不可信的 `.claude/settings.json` 或 `.mcp.json`。
+3. **路径白名单与控制文件封禁**：默认采用 `dontAsk` + `./**` 路径白名单模式，工作区外读写一律自动拒绝；同时显式封禁对 `.claude/**`、`.git/hooks/**`、`.git/config`、`.mcp.json` 的读写篡改。
+4. **环境清洗与非交互保护**：自动剥离第三方云厂商、数据库与聊天平台令牌，并注入 `GIT_TERMINAL_PROMPT=0`、`PIP_NO_INPUT=1` 等非交互变量防止子命令挂起。
+
+## 安装
+
+1. **安装 Claude Code CLI**（推荐官方独立原生二进制，无需 Node.js）：
+   - **Linux / macOS**：
+     ```bash
+     curl -fsSL https://claude.ai/install.sh | bash
+     ```
+   - **Windows PowerShell**：
+     ```powershell
+     irm https://claude.ai/install.ps1 | iex
+     ```
+   > 也可在插件配置中开启 `auto_install_claude` 由插件在启动时自动安装。Linux 生产环境建议同时安装 `bubblewrap`（如 `apt install bubblewrap`）以启用内核命名空间沙箱。
+
+2. **安装本插件**：在 AstrBot WebUI 插件市场或通过仓库地址 `https://github.com/YukiRa1n/astrbot_plugin_claudecode` 安装。
 
 ## 配置
 
-| 参数 | 说明 |
-|------|------|
-| `workspace_name` | 工作目录名称 |
-| `claude_md` | CLAUDE.md 内容(项目指令) |
-| `auth_token` | Anthropic Auth Token (优先) |
-| `api_key` | Anthropic API Key |
-| `api_base_url` | 自定义 API 端点 |
-| `auto_install_claude` | 自动安装 CLI |
-| `allowed_tools` | 允许的工具(如 Bash,Edit,Read) |
-| `disallowed_tools` | 禁用的工具 |
-| `permission_mode` | 权限模式(default/acceptEdits/plan)（注：非交互模式下 default 无法写文件，需写文件请用 acceptEdits；禁止使用 dontAsk） |
-| `add_dirs` | 额外允许访问的目录 |
-| `skills_to_install` | 要安装的 Skills |
-| `max_turns` | 最大轮数 |
-| `timeout_seconds` | 超时时间 |
+### 凭据与运行模式
 
-## 配置逻辑 (重要)
+- **全局模式（默认）**：`auth_token` 与 `api_key` 均留空时，直接沿用服务器本机已登录的 `claude` 凭据或宿主 `ANTHROPIC_*` 环境变量。
+- **隔离模式（自动开启）**：填写 `auth_token` 或 `api_key` 后，插件会在数据目录外独立创建 `.claude_isolated` 并通过 `CLAUDE_CONFIG_DIR` 加载，不读取也不修改系统全局 `~/.claude`（仅填 `api_base_url` 但未填密钥会被校验拦截）。
 
-本插件实现了 **“按需隔离”** 与 **“全局回退”** 机制，确保插件运行不会污染您本地的 Claude Code 设置：
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `workspace_name` | `workspace` | 插件数据目录下的工作区子目录名 |
+| `claude_md` | 空 | 写入 `<workspace>/CLAUDE.md` 的项目级提示指令 |
+| `auth_token` | 空 | Anthropic Auth Token（优先于 `api_key`） |
+| `api_key` | 空 | Anthropic API Key |
+| `api_base_url` | 空 | 自定义 API 端点（需同时配置 `auth_token` 或 `api_key`） |
+| `model` | 空 | 模型别名（如 `sonnet`、`opus`）或完整模型 ID |
 
-1. **全局模式 (默认)**：
-   - 当插件配置中的 `auth_token`、`api_key` 和 `api_base_url` 均为空时，插件将直接使用您系统全局的 Claude Code 配置（通常位于 `~/.claude/`）。
-   - 适用于您已经在本地登录过 Claude Code 且希望插件沿用该登录状态的情况。
+### 沙箱、权限与运行限制
 
-2. **隔离模式 (自动开启)**：
-   - 只要您在插件配置中填入了 `auth_token`、`api_key` 或 `api_base_url` 中的任意一项，插件将开启隔离运行。
-   - 插件会在其 `workspace` 下创建一份纯净的私有配置，绝不触碰或修改您系统的全局配置文件。
-   - 没填写的项将自动回退到 Claude 官方默认值（而非系统全局值），确保环境纯净。
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `sandbox_mode` | `auto` | `auto` 自动探测启用内核沙箱；`strict` 无内核文件系统沙箱时拒绝壳工具；`off` 关闭外层包装（适合受限无特权容器） |
+| `permission_mode` | `dontAsk` | `dontAsk` 工作区白名单自动放行、越界拒绝；`acceptEdits` 允许跨目录只读；`plan` 只读规划；`bypassPermissions` 仅限强隔离容器使用 |
+| `allowed_tools` | `Bash,Read,Write,Edit,Glob,Grep,WebFetch` | 允许暴露并自动放行的内置工具列表（清空则禁用全部工具） |
+| `disallowed_tools` | 空 | 额外追加的禁用工具或路径规则（与内置控制文件黑名单合并） |
+| `add_dirs` | 空 | 额外允许读写访问的绝对路径（逗号分隔） |
+| `skills_to_install` | 空 | 启动时从官方市场自动安装的 Skills（逗号分隔） |
+| `auto_install_claude` | `false` | 未检测到 `claude` 时是否在启动阶段自动安装 |
+| `max_turns` | `15` | 单次任务最大轮数（`1–200`） |
+| `timeout_seconds` | `180` | 单次任务超时秒数（`10–600`） |
+| `http_server_port` | `0` | 本地预览端口（仅绑定 `127.0.0.1` 服务 `workspace/dist`，`0` 为禁用） |
+| `restrict_to_admin` | `true` | 仅允许 AstrBot 管理员触发 `claude_code` 工具 |
 
-## License
+<details>
+<summary>开发与测试</summary>
 
-AGPL-3.0
+```bash
+pytest -q
+```
+
+当本机已安装 `claude` CLI 时，测试套件会自动运行基于本地 Mock 服务的无头沙箱端到端拦截测试。
+
+</details>
+
+## 许可证
+
+本项目基于 [GNU AGPL-3.0](LICENSE) 许可证开源。
